@@ -1,0 +1,39 @@
+# Node dependencies
+node_modules/
+frontend/node_modules/
+backend/node_modules/
+
+# Environment files
+.env
+.env.*
+
+# Build folders
+dist/
+build/
+
+# Python virtual environments
+venv/
+.venv/
+env/
+ENV/
+frontend/venv/
+backend/venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Local runtime artifacts
+backend/logs/
+backend/reports/
+backend/uploads/
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db

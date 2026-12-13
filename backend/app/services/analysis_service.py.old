@@ -1,0 +1,283 @@
+from typing import Dict, List
+import numpy as np
+from .whisper_service import WhisperService
+from .ppt_service import PPTService
+from ..utils.filler_words import FillerWordAnalyzer
+from ..utils.rate_analyzer import SpeakingRateAnalyzer
+from ..utils.logger import app_logger
+
+
+class AnalysisService:
+    def __init__(self):
+        self.whisper_service = WhisperService()
+        self.ppt_service = PPTService()
+    
+    def perform_full_analysis(self, ppt_path: str, audio_path: str) -> Dict:
+        """Perform complete presentation analysis with enhanced features"""
+    
+        app_logger.info(f"Starting analysis for PPT: {ppt_path}, Audio: {audio_path}")
+    
+        try:
+            # Transcribe audio
+            app_logger.debug("Transcribing audio...")
+            transcription = self.whisper_service.transcribe_audio(audio_path)
+            transcription_text = transcription.get('text', '')
+            segments = transcription.get('segments', [])
+            
+            # Parse PPT
+            app_logger.debug("Parsing PowerPoint...")
+            ppt_data = self.ppt_service.parse_presentation(ppt_path)
+            
+            # Calculate total duration
+            total_duration = segments[-1]['end'] if segments else 0
+            
+            # NEW: Filler word analysis
+            app_logger.debug("Analyzing filler words...")
+            filler_analyzer = FillerWordAnalyzer()
+            filler_analysis = filler_analyzer.analyze_fillers(transcription_text, total_duration)
+            filler_occurrences = filler_analyzer.detect_fillers_in_segments(segments)
+            
+            # NEW: Speaking rate analysis
+            app_logger.debug("Analyzing speaking rate...")
+            rate_analyzer = SpeakingRateAnalyzer()
+            rate_analysis = rate_analyzer.analyze_rate_over_time(segments)
+            
+            # Audio Analysis
+            app_logger.debug("Performing audio analysis...")
+            audio_scores = {
+                'pacing': self.whisper_service.analyze_pacing(audio_path, transcription),
+                'pauses': self.whisper_service.analyze_pauses(transcription),
+                'emphasis': self.whisper_service.analyze_emphasis(audio_path, transcription),
+                'transitions': self.whisper_service.analyze_transitions(transcription),
+                'vocal_variety': self.whisper_service.analyze_vocal_variety(audio_path),
+                'content_coverage': self.analyze_content_coverage(ppt_data, transcription),
+                'filler_words': filler_analysis['score'],  # NEW
+                'rate_consistency': rate_analysis['score']  # NEW
+            }
+            
+            audio_score = self.whisper_service.calculate_audio_score(audio_scores)
+            
+            # PPT Analysis
+            app_logger.debug("Performing PPT analysis...")
+            ppt_scores = {
+                'accuracy': self.ppt_service.analyze_accuracy(ppt_data),
+                'completeness': self.ppt_service.analyze_completeness(ppt_data),
+                'relevance': self.ppt_service.analyze_relevance(ppt_data, transcription_text),
+                'conciseness': self.ppt_service.analyze_conciseness(ppt_data),
+                'visual_appeal': self.ppt_service.analyze_visual_appeal(ppt_data)
+            }
+            
+            ppt_score = self.ppt_service.calculate_ppt_score(ppt_scores)
+            
+            # Overall Score
+            overall_score = (audio_score * 0.6 + ppt_score * 0.4)
+            
+            # Slide-by-slide analysis
+            app_logger.debug("Performing slide-by-slide analysis...")
+            slide_analysis = self.perform_slide_analysis(ppt_data, transcription)
+            
+            # Generate detailed feedback
+            app_logger.debug("Generating feedback...")
+            detailed_feedback = self.generate_feedback(audio_scores, ppt_scores, overall_score)
+            
+            # Add filler word and rate analysis to feedback
+            detailed_feedback['filler_analysis'] = filler_analysis
+            detailed_feedback['rate_analysis'] = rate_analysis
+            detailed_feedback['filler_occurrences'] = filler_occurrences
+            
+            app_logger.info(f"Analysis completed successfully. Overall score: {overall_score}")
+            
+            return {
+                'overall_score': round(overall_score, 2),
+                'audio_score': audio_score,
+                'ppt_score': ppt_score,
+                'audio_scores': audio_scores,
+                'ppt_scores': ppt_scores,
+                'transcription': transcription_text,
+                'slide_analysis': slide_analysis,
+                'detailed_feedback': detailed_feedback,
+                'total_duration': total_duration,
+                'word_count': len(transcription_text.split())
+            }
+        
+        except Exception as e:
+            app_logger.error(f"Analysis failed: {str(e)}", exc_info=True)
+            raise
+    
+    def analyze_content_coverage(self, ppt_data: Dict, transcription: Dict) -> float:
+        """Analyze how well the speech covers the PPT content"""
+        slides = ppt_data['slides']
+        transcription_text = transcription.get('text', '').lower()
+        
+        coverage_scores = []
+        for slide in slides:
+            slide_content = slide['content'].lower()
+            slide_words = set(slide_content.split())
+            
+            # Remove common words
+            slide_words = {w for w in slide_words if len(w) > 3}
+            
+            if not slide_words:
+                continue
+            
+            covered_words = sum(1 for word in slide_words if word in transcription_text)
+            coverage = (covered_words / len(slide_words)) * 100 if slide_words else 0
+            coverage_scores.append(coverage)
+        
+        return round(np.mean(coverage_scores), 2) if coverage_scores else 50.0
+    
+    def perform_slide_analysis(self, ppt_data: Dict, transcription: Dict) -> List[Dict]:
+        """Perform slide-by-slide analysis"""
+        slides = ppt_data['slides']
+        segments = transcription.get('segments', [])
+        
+        # Estimate time per slide
+        total_duration = segments[-1]['end'] if segments else 0
+        time_per_slide = total_duration / len(slides) if slides else 0
+        
+        slide_analyses = []
+        for idx, slide in enumerate(slides):
+            start_time = idx * time_per_slide
+            end_time = (idx + 1) * time_per_slide
+            
+            # Find corresponding audio segments
+            slide_segments = [s for s in segments if start_time <= s['start'] < end_time]
+            slide_transcript = " ".join([s['text'] for s in slide_segments])
+            
+            # Calculate coverage
+            slide_words = set(slide['content'].lower().split())
+            trans_words = set(slide_transcript.lower().split())
+            coverage = len(slide_words.intersection(trans_words)) / len(slide_words) * 100 if slide_words else 0
+            
+            # Generate feedback
+            feedback = []
+            if coverage < 50:
+                feedback.append("Low content coverage - consider discussing more slide details")
+            if len(slide_transcript.split()) < 20:
+                feedback.append("Brief explanation - consider elaborating more")
+            if slide['text_length'] > 200:
+                feedback.append("Slide has too much text - consider simplifying")
+            
+            slide_analyses.append({
+                'slide_number': slide['slide_number'],
+                'slide_title': slide['title'],
+                'content_summary': slide['content'][:200] + '...' if len(slide['content']) > 200 else slide['content'],
+                'audio_segment': slide_transcript[:200] + '...' if len(slide_transcript) > 200 else slide_transcript,
+                'timing': {
+                    'start': round(start_time, 2),
+                    'end': round(end_time, 2),
+                    'duration': round(end_time - start_time, 2)
+                },
+                'coverage_score': round(coverage, 2),
+                'feedback': feedback
+            })
+        
+        return slide_analyses
+    
+    def generate_feedback(self, audio_scores: Dict, ppt_scores: Dict, overall_score: float) -> Dict:
+        """Generate detailed feedback"""
+        grade = self.get_grade(overall_score)
+        
+        strengths = []
+        improvements = []
+        
+        # Audio feedback
+        if audio_scores['pacing'] >= 80:
+            strengths.append("Excellent pacing and rhythm")
+        elif audio_scores['pacing'] < 60:
+            improvements.append("Work on maintaining consistent pacing")
+        
+        if audio_scores['vocal_variety'] >= 80:
+            strengths.append("Great vocal variety and expressiveness")
+        elif audio_scores['vocal_variety'] < 60:
+            improvements.append("Try to vary your tone and pitch more")
+        
+        if audio_scores['pauses'] >= 80:
+            strengths.append("Effective use of strategic pauses")
+        elif audio_scores['pauses'] < 60:
+            improvements.append("Use more strategic pauses for emphasis")
+        
+        # PPT feedback
+        if ppt_scores['visual_appeal'] >= 80:
+            strengths.append("Visually appealing presentation design")
+        elif ppt_scores['visual_appeal'] < 60:
+            improvements.append("Enhance visual elements and layout")
+        
+        if ppt_scores['conciseness'] >= 80:
+            strengths.append("Well-balanced and concise content")
+        elif ppt_scores['conciseness'] < 60:
+            improvements.append("Simplify slides and reduce text")
+        
+        return {
+            'grade': grade,
+            'overall_assessment': self.get_assessment(overall_score),
+            'strengths': strengths,
+            'areas_for_improvement': improvements,
+            'recommendations': self.get_recommendations(overall_score, audio_scores, ppt_scores)
+        }
+    
+    def get_grade(self, score: float) -> str:
+        """Convert score to letter grade"""
+        if score >= 90:
+            return "A+"
+        elif score >= 85:
+            return "A"
+        elif score >= 80:
+            return "A-"
+        elif score >= 75:
+            return "B+"
+        elif score >= 70:
+            return "B"
+        elif score >= 65:
+            return "B-"
+        elif score >= 60:
+            return "C+"
+        elif score >= 55:
+            return "C"
+        else:
+            return "D"
+    
+    def get_assessment(self, score: float) -> str:
+        """Get overall assessment"""
+        if score >= 85:
+            return "Excellent presentation! Your delivery and content are outstanding."
+        elif score >= 75:
+            return "Very good presentation with strong delivery and well-structured content."
+        elif score >= 65:
+            return "Good presentation with room for improvement in some areas."
+        elif score >= 55:
+            return "Satisfactory presentation. Focus on key areas for enhancement."
+        else:
+            return "Needs significant improvement. Review feedback carefully."
+    
+    def get_recommendations(self, overall_score: float, audio_scores: Dict, ppt_scores: Dict) -> List[str]:
+        """Generate specific recommendations"""
+        recommendations = []
+        
+        # Find lowest scoring areas
+        all_scores = {**audio_scores, **ppt_scores}
+        sorted_scores = sorted(all_scores.items(), key=lambda x: x[1])
+        
+        for metric, score in sorted_scores[:3]:
+            if score < 70:
+                recommendations.append(self.get_metric_recommendation(metric))
+        
+        return recommendations
+    
+    def get_metric_recommendation(self, metric: str) -> str:
+        """Get specific recommendation for a metric"""
+        recommendations_map = {
+            'pacing': "Practice maintaining a steady pace of 130-170 words per minute",
+            'pauses': "Use 0.5-2 second pauses after key points for emphasis",
+            'emphasis': "Stress important keywords by varying your volume and pitch",
+            'transitions': "Use transition phrases like 'moving on', 'next', 'in conclusion'",
+            'vocal_variety': "Vary your pitch and tone to maintain audience engagement",
+            'content_coverage': "Ensure you discuss all key points from your slides",
+            'accuracy': "Double-check facts and spelling in your presentation",
+            'completeness': "Include introduction, main content, and conclusion slides",
+            'relevance': "Align your speech more closely with slide content",
+            'conciseness': "Keep slides focused with 3-6 bullet points each",
+            'visual_appeal': "Add relevant images and maintain consistent design"
+        }
+        
+        return recommendations_map.get(metric, "Focus on improving this aspect")
